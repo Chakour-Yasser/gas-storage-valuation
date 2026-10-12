@@ -10,7 +10,7 @@ three methods on the same simulated price paths:
 Prices follow a two-factor Schwartz-Smith model with deterministic seasonality
 that fits an input forward curve exactly.
 
-**Status: Steps 1 (price model), 2 (intrinsic), 3 (LSMC), 4 (rolling intrinsic) and 5 (neural network policy) are done.**
+**Status: Steps 1 to 6 are done (price model, intrinsic, LSMC, rolling intrinsic, neural network policy, sensitivity analysis). Next: real data.**
 
 ## Repository layout
 
@@ -25,12 +25,16 @@ src/intrinsic.py          intrinsic value by LP, plus a DP cross-check
 src/lsmc.py               Least-Squares Monte Carlo (Boogert and de Jong)
 src/rolling_intrinsic.py  rolling intrinsic (LP re-solved on the model forward curve)
 src/nn_policy.py          neural network policy trained by Monte Carlo gradient (PyTorch)
+src/sensitivity.py        one-at-a-time sensitivity cases with common random numbers
 src/evaluation.py         Monte Carlo confidence intervals, checks, tables
 scripts/run_step1_checks.py   Step 1 validation run (tables + figures)
 scripts/run_step2_intrinsic.py   Step 2 intrinsic valuation and checks
 scripts/run_step3_lsmc.py        Step 3 LSMC valuation, variants and bounds
 scripts/run_step4_rolling_intrinsic.py   Step 4 rolling intrinsic vs LSMC
 scripts/run_step5_nn_policy.py           Step 5 neural network policy vs all methods
+scripts/run_step6_sensitivity.py         Step 6 sensitivity analysis (intrinsic, LSMC, rolling intrinsic)
+scripts/run_step6b_nn_sensitivity.py     Step 6b neural network on the volatility extremes
+notebooks/gas_storage_walkthrough.ipynb  walkthrough of Steps 1 to 5 with explanations
 tests/                    unit tests (pytest)
 results/figures, results/tables   outputs
 notebooks/                exploration only
@@ -46,7 +50,8 @@ python3 -m venv .venv
 .venv/bin/python -m scripts.run_step2_intrinsic
 .venv/bin/python -m scripts.run_step3_lsmc     # about 2.5 minutes
 .venv/bin/python -m scripts.run_step4_rolling_intrinsic   # about 40 minutes on 8 cores
-.venv/bin/python -m scripts.run_step5_nn_policy           # about 15 minutes
+.venv/bin/python -m scripts.run_step5_nn_policy           # about 45 minutes
+.venv/bin/python -m scripts.run_step6_sensitivity         # about 40 minutes on 8 cores
 ```
 
 ## Contract (synthetic TTF-like setup)
@@ -340,4 +345,74 @@ sees the bang-bang decision boundaries through its smooth transition region.
 ![values](results/figures/step5_values.png)
 ![inventory](results/figures/step5_inventory.png)
 
-**Unit tests:** 79 tests pass (`pytest`).
+
+## Step 6: sensitivity analysis
+
+We change one parameter at a time around the base case (`scripts/run_step6_sensitivity.py`).
+Every case is valued with the intrinsic LP, LSMC (20,000 valuation paths) and weekly rolling
+intrinsic (first 2,000 paths). The simulation draws the same standard normals whatever the
+parameters, so all cases share the same randomness. The change against the base case is computed
+path by path, which gives tight confidence intervals.
+
+| Parameter | Case | Intrinsic | LSMC (95% CI) | Extrinsic | Change vs base (95% CI) | LSMC - RI (95% CI) |
+|---|---|---|---|---|---|---|
+| base | | 7.83M | 9.99M [9.94, 10.03] | 27.6% | | 0.30M [0.25, 0.36] |
+| sigma_chi | 0.35 | 7.83M | 8.32M [8.31, 8.34] | 6.4% | -1.66M [-1.69, -1.63] | 0.07M [0.05, 0.09] |
+| sigma_chi | 1.05 | 7.83M | 12.26M [12.19, 12.34] | 56.7% | +2.27M [2.24, 2.31] | 0.62M [0.51, 0.72] |
+| sigma_xi | 0.125 / 0.375 | 7.83M | 9.98M / 9.99M | 27.6% | -0.002M / -0.001M (both CIs contain 0) | 0.30M / 0.30M |
+| kappa | 2 | 7.83M | 9.11M [9.06, 9.16] | 16.4% | -0.88M [-0.90, -0.86] | 0.15M [0.10, 0.21] |
+| kappa | 8 | 7.83M | 10.37M [10.33, 10.40] | 32.5% | +0.38M [0.36, 0.40] | 0.53M [0.49, 0.58] |
+| rho | -0.6 / 0.3 | 7.83M | 9.99M / 9.98M | 27.6% | +0.003M / -0.002M (both CIs contain 0) | 0.30M / 0.31M |
+| discount rate | 0% | 8.51M | 10.61M [10.57, 10.66] | 24.8% | +0.62M [0.62, 0.63] | 0.30M [0.25, 0.35] |
+| discount rate | 6% | 7.17M | 9.40M [9.35, 9.44] | 31.0% | -0.59M [-0.60, -0.59] | 0.30M [0.25, 0.35] |
+| volume (rates scaled) | x0.5 / x2 | 3.91M / 15.65M | 4.99M / 19.98M | 27.6% | exactly x0.5 / x2 | 0.15M / 0.60M |
+| speed (same volume) | x0.5 | 4.46M | 5.23M [5.21, 5.26] | 17.3% | -4.75M [-4.78, -4.73] | 0.11M [0.09, 0.13] |
+| speed (same volume) | x1.5 | 8.60M | 11.80M [11.75, 11.86] | 37.2% | +1.82M [1.79, 1.84] | 0.39M [0.32, 0.46] |
+
+**Consistency checks.** The base case reproduces the Step 3 LSMC value exactly (same seeds). With
+rates proportional to the working volume, every method is linear in the volume, and the LSMC and
+intrinsic values scale by exactly 0.500000 and 2.000000. All schedules are feasible (largest
+violation 6e-3 MWh, from rolling intrinsic solver tolerance).
+
+**What drives the value**
+
+- **The extrinsic value comes from the short-term factor, not the long-term one.** Doubling or
+  halving sigma_xi, or changing rho, has no measurable effect. The long-term factor is a random walk
+  under Q: a move in xi is permanent and shifts the whole curve, so it never pays to wait for it to
+  reverse, and the intrinsic plan already handles it. The short-term factor mean-reverts, so a price
+  that moved away from the curve is expected to come back. That predictability is exactly what a
+  flexible storage monetises. Extrinsic value goes from 6% of intrinsic (sigma_chi = 0.35) to 57%
+  (sigma_chi = 1.05).
+- **Faster mean reversion is worth more.** With kappa = 8 (half-life about one month) the storage
+  sees more independent price swings within a season and can trade each of them. With kappa = 2
+  (four months) shocks look almost permanent over a season, and the value drops by 0.88M even
+  though each shock is larger.
+- **Speed matters as much as volatility.** Halving the injection and withdrawal rates means the
+  storage can no longer complete a full cycle in one year: intrinsic falls from 7.83M to 4.46M.
+  A 50% faster storage gains 1.82M, mostly extrinsic (37% of intrinsic): it can react to prices
+  without giving up the seasonal spread.
+- **The discount rate mostly moves the intrinsic value**, through the delay between summer
+  purchases and winter sales.
+- **Rolling intrinsic falls further behind LSMC exactly where mean reversion matters**: the gap is
+  0.07M at sigma_chi = 0.35, 0.62M at sigma_chi = 1.05, and 0.53M with kappa = 8. Rolling intrinsic
+  re-optimises against the current curve but never chooses to wait for a reversal.
+
+**Neural network across volatility** (`scripts/run_step6b_nn_sensitivity.py`, network retrained from
+scratch for each case with the Step 5 settings, same 20,000 valuation paths as LSMC):
+
+| sigma_chi | LSMC | Neural network (95% CI) | NN - LSMC (paired, 95% CI) | Share of LSMC extrinsic |
+|---|---|---|---|---|
+| 0.35 | 8,324,763 | 8,225,625 [8,207,740, 8,243,510] | -99,382 [-104,279, -94,485] | 80.1% |
+| 0.70 (base, Step 5) | 9,987,588 | 9,886,893 [9,841,590, 9,932,195] | -101,107 [-108,068, -94,146] | 95.4% |
+| 1.05 | 12,263,083 | 12,171,931 [12,096,071, 12,247,791] | -91,174 [-100,110, -82,238] | 98.0% |
+
+The gap between the network and LSMC is almost constant in euros (about 90-100k) while the
+extrinsic value grows from 0.5M to 4.4M. So the network does not lose a fixed share of the option
+value. It loses a fixed amount, which fits the explanation from Step 5: a small, steady cost of
+learning bang-bang decision boundaries with a smooth policy. Its share of the LSMC extrinsic value
+rises from 80% to 98% with volatility.
+
+![tornado](results/figures/step6_tornado.png)
+![decomposition](results/figures/step6_decomposition.png)
+
+**Unit tests:** 81 tests pass (`pytest`).

@@ -108,3 +108,6 @@ seed_training = 100          # training paths (independent of regression/valuati
 n_paths_validation = 5000    # monitoring and best-weights selection only
 seed_validation = 4
 validate_every = 100
+
+[sensitivity]
+n_paths_rolling = 2000   # rolling intrinsic paths per case (LSMC always uses all valuation paths)
