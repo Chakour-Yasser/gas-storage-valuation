@@ -10,7 +10,6 @@ three methods on the same simulated price paths:
 Prices follow a two-factor Schwartz-Smith model with deterministic seasonality
 that fits an input forward curve exactly.
 
-**Status: Steps 1 to 6 are done (price model, intrinsic, LSMC, rolling intrinsic, neural network policy, sensitivity analysis). Next: real data.**
 
 ## Repository layout
 
